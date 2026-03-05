@@ -18,6 +18,32 @@ class FileChatMessageHistory(BaseChatMessageHistory):
 
         # 确保文件夹是存在的
         os.makedirs(os.path.dirname(self.file_path), exist_ok=True)
+        self._ensure_history_file()
+
+    def _ensure_history_file(self) -> None:
+        """确保历史文件存在且是合法 JSON 数组。"""
+        if not os.path.exists(self.file_path):
+            self._write_json([])
+            return
+
+        try:
+            with open(self.file_path, "r", encoding="utf-8") as f:
+                content = f.read().strip()
+            if not content:
+                self._write_json([])
+                return
+            data = json.loads(content)
+            if not isinstance(data, list):
+                self._write_json([])
+        except (json.JSONDecodeError, OSError, ValueError):
+            self._write_json([])
+
+    def _write_json(self, data) -> None:
+        """原子写入，避免中断造成空文件或坏 JSON。"""
+        tmp_path = self.file_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp_path, self.file_path)
 
     def add_messages(self, messages: Sequence[BaseMessage]) -> None:
         # Sequence序列 类似list、tuple
@@ -34,20 +60,22 @@ class FileChatMessageHistory(BaseChatMessageHistory):
         #     new_messages.append(d)
 
         new_messages = [message_to_dict(message) for message in all_messages]
-        # 将数据写入文件
-        with open(self.file_path, "w", encoding="utf-8") as f:
-            json.dump(new_messages, f)
+        self._write_json(new_messages)
 
     @property  # @property装饰器将messages方法变成成员属性用
     def messages(self) -> list[BaseMessage]:
         # 当前文件内： list[字典]
         try:
             with open(self.file_path, "r", encoding="utf-8") as f:
-                messages_data = json.load(f)  # 返回值就是：list[字典]
+                content = f.read().strip()
+                if not content:
+                    return []
+                messages_data = json.loads(content)
+                if not isinstance(messages_data, list):
+                    return []
                 return messages_from_dict(messages_data)
-        except FileNotFoundError:
+        except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError):
             return []
 
     def clear(self) -> None:
-        with open(self.file_path, "w", encoding="utf-8") as f:
-            json.dump([], f)
+        self._write_json([])

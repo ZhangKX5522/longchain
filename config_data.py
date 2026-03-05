@@ -1,26 +1,28 @@
+import os
 
-md5_path = "./md5.text"
-
+md5_path = os.getenv("MD5_PATH", "./md5.text")
 
 # Chroma
-collection_name = "rag"
-persist_directory = "./chroma_db"
+collection_name = os.getenv("COLLECTION_NAME", "rag")
+persist_directory = os.getenv("PERSIST_DIRECTORY", "./chroma_db")
 
-
-# spliter
-chunk_size = 1000
-chunk_overlap = 100
+# splitter
+chunk_size = int(os.getenv("CHUNK_SIZE", "800"))
+chunk_overlap = int(os.getenv("CHUNK_OVERLAP", "120"))
 separators = ["\n\n", "\n", ".", "!", "?", "。", "！", "？", " ", ""]
-max_split_char_number = 1000        # 文本分割的阈值
+max_split_char_number = int(os.getenv("MAX_SPLIT_CHAR_NUMBER", "1000"))
 
-#
-similarity_threshold = 1            # 检索返回匹配的文档数量
+# retrieval
+top_k = int(os.getenv("TOP_K", "4"))
+mmr_k = int(os.getenv("MMR_K", "4"))
+hybrid_top_k = int(os.getenv("HYBRID_TOP_K", "5"))
 
-embedding_model_name = "text-embedding-v4"
-chat_model_name = "qwen-plus"
+embedding_model_name = os.getenv("EMBEDDING_MODEL_NAME", "text-embedding-v4")
+chat_model_name = os.getenv("CHAT_MODEL_NAME", "qwen-plus")
 
+default_session_id = os.getenv("DEFAULT_SESSION_ID", "user_001")
 session_config = {
-        "configurable": {
-            "session_id": "user_001",
-        }
+    "configurable": {
+        "session_id": default_session_id,
     }
+}

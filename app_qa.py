@@ -1,42 +1,53 @@
-import time
-from rag import RagService
 import streamlit as st
+
 import config_data as config
+from file_history_store import get_history
+from rag import RagService
 
-# 标题
-st.title("智能客服")
-st.divider()            # 分隔符
+st.set_page_config(page_title="智能服装客服", page_icon="🧥", layout="wide")
+st.title("智能服装客服（RAG + 业务工具）")
+st.caption("支持：商品推荐、尺码建议、洗护与售后问答、知识库检索")
+st.divider()
 
-if "message" not in st.session_state:
-    st.session_state["message"] = [{"role": "assistant", "content": "你好，有什么可以帮助你？"}]
+with st.sidebar:
+    st.subheader("会话设置")
+    session_id = st.text_input("Session ID", value=config.default_session_id)
+    if st.button("清空该会话历史"):
+        get_history(session_id).clear()
+        st.success(f"会话 {session_id} 历史已清空")
+    st.markdown("---")
+    st.subheader("示例提问")
+    st.write("1. 我170cm/65kg，通勤风预算300元怎么选？")
+    st.write("2. 针织毛衣怎么洗？会起球吗？")
+    st.write("3. 这件衣服不合适可以退换吗？")
+
+if "messages" not in st.session_state:
+    st.session_state["messages"] = [
+        {"role": "assistant", "content": "你好，我可以帮你做尺码建议、搭配推荐和售后问答。"}
+    ]
 
 if "rag" not in st.session_state:
     st.session_state["rag"] = RagService()
 
-for message in st.session_state["message"]:
+for message in st.session_state["messages"]:
     st.chat_message(message["role"]).write(message["content"])
 
-# 在页面最下方提供用户输入栏
-prompt = st.chat_input()
-
+prompt = st.chat_input("请输入你的问题")
 if prompt:
-
-    # 在页面输出用户的提问
     st.chat_message("user").write(prompt)
-    st.session_state["message"].append({"role": "user", "content": prompt})
+    st.session_state["messages"].append({"role": "user", "content": prompt})
 
+    session_config = {"configurable": {"session_id": session_id}}
     ai_res_list = []
+
     with st.spinner("AI思考中..."):
-        res_stream = st.session_state["rag"].chain.stream({"input": prompt}, config.session_config)
-        # yield
+        response_stream = st.session_state["rag"].stream(prompt, session_config)
 
         def capture(generator, cache_list):
             for chunk in generator:
                 cache_list.append(chunk)
                 yield chunk
 
-        st.chat_message("assistant").write_stream(capture(res_stream, ai_res_list))
-        st.session_state["message"].append({"role": "assistant", "content": "".join(ai_res_list)})
+        st.chat_message("assistant").write_stream(capture(response_stream, ai_res_list))
 
-# ["a", "b", "c"]   "".join(list)    -> abc
-# ["a", "b", "c"]   ",".join(list)    -> a,b,c
+    st.session_state["messages"].append({"role": "assistant", "content": "".join(ai_res_list)})

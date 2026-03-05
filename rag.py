@@ -1,93 +1,112 @@
 from langchain_core.documents import Document
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.runnables import RunnablePassthrough, RunnableWithMessageHistory, RunnableLambda
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.runnables import RunnableLambda, RunnablePassthrough, RunnableWithMessageHistory
+from langchain_community.chat_models.tongyi import ChatTongyi
+from langchain_community.embeddings import DashScopeEmbeddings
+
+import config_data as config
+from business_tools import BusinessTools
 from file_history_store import get_history
 from vector_stores import VectorStoreService
-from langchain_community.embeddings import DashScopeEmbeddings
-import config_data as config
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_community.chat_models.tongyi import ChatTongyi
-
-
-def print_prompt(prompt):
-    print("="*20)
-    print(prompt.to_string())
-    print("="*20)
-
-    return prompt
 
 
 class RagService(object):
     def __init__(self):
-
         self.vector_service = VectorStoreService(
             embedding=DashScopeEmbeddings(model=config.embedding_model_name)
         )
-
+        self.business_tools = BusinessTools()
+        self.chat_model = ChatTongyi(model=config.chat_model_name)
         self.prompt_template = ChatPromptTemplate.from_messages(
             [
-                ("system", "以我提供的已知参考资料为主，"
-                 "简洁和专业的回答用户问题。参考资料:{context}。"),
-                ("system", "并且我提供用户的对话历史记录，如下："),
+                (
+                    "system",
+                    "你是服装电商智能客服，请优先基于知识库与业务规则作答。"
+                    "答案要求：专业、简洁、可执行。"
+                    "若用户问题不完整，先给可落地建议，再提示其补充关键信息。",
+                ),
+                ("system", "知识库上下文:\n{retrieved_context}"),
+                ("system", "业务工具上下文:\n{business_context}"),
+                ("system", "可引用来源:\n{source_hints}"),
                 MessagesPlaceholder("history"),
-                ("user", "请回答用户提问：{input}")
+                ("user", "{input}"),
             ]
         )
+        self.chain = self._build_chain()
 
-        self.chat_model = ChatTongyi(model=config.chat_model_name)
+    @staticmethod
+    def _format_documents(docs: list[Document]) -> str:
+        if not docs:
+            return "无相关参考资料"
 
-        self.chain = self.__get_chain()
+        lines = []
+        for idx, doc in enumerate(docs, start=1):
+            source = doc.metadata.get("source", "unknown")
+            content = doc.page_content.strip().replace("\n", " ")
+            lines.append(f"[{idx}] 来源:{source} | 内容:{content}")
+        return "\n".join(lines)
 
-    def __get_chain(self):
-        """获取最终的执行链"""
-        retriever = self.vector_service.get_retriever()
+    @staticmethod
+    def _format_source_hints(docs: list[Document]) -> str:
+        if not docs:
+            return "无"
+        unique_sources = []
+        for doc in docs:
+            source = doc.metadata.get("source", "unknown")
+            if source not in unique_sources:
+                unique_sources.append(source)
+        return "\n".join(f"- {s}" for s in unique_sources)
 
-        def format_document(docs: list[Document]):
-            if not docs:
-                return "无相关参考资料"
+    def _retrieve_bundle(self, query: str) -> dict:
+        docs = self.vector_service.retrieve_documents(query)
+        return {
+            "retrieved_context": self._format_documents(docs),
+            "source_hints": self._format_source_hints(docs),
+        }
 
-            formatted_str = ""
-            for doc in docs:
-                formatted_str += f"文档片段：{doc.page_content}\n文档元数据：{doc.metadata}\n\n"
+    @staticmethod
+    def _merge_inputs(payload: dict) -> dict:
+        retrieval_bundle = payload["retrieval_bundle"]
+        original_input = payload["input"]
+        return {
+            "input": original_input["input"],
+            "history": original_input["history"],
+            "retrieved_context": retrieval_bundle["retrieved_context"],
+            "source_hints": retrieval_bundle["source_hints"],
+            "business_context": payload["business_context"],
+        }
 
-            return formatted_str
-
-        def format_for_retriever(value: dict) -> str:
-            return value["input"]
-
-        def format_for_prompt_template(value):
-            # {input, context, history}
-            new_value = {}
-            new_value["input"] = value["input"]["input"]
-            new_value["context"] = value["context"]
-            new_value["history"] = value["input"]["history"]
-            return new_value
-
+    def _build_chain(self):
         chain = (
             {
                 "input": RunnablePassthrough(),
-                "context": RunnableLambda(format_for_retriever) | retriever | format_document
-            } | RunnableLambda(format_for_prompt_template) | self.prompt_template | print_prompt | self.chat_model | StrOutputParser()
+                "retrieval_bundle": RunnableLambda(lambda x: self._retrieve_bundle(x["input"])),
+                "business_context": RunnableLambda(
+                    lambda x: self.business_tools.build_business_context(x["input"])
+                ),
+            }
+            | RunnableLambda(self._merge_inputs)
+            | self.prompt_template
+            | self.chat_model
+            | StrOutputParser()
         )
 
-        conversation_chain = RunnableWithMessageHistory(
+        return RunnableWithMessageHistory(
             chain,
             get_history,
             input_messages_key="input",
             history_messages_key="history",
         )
 
-        return conversation_chain
+    def invoke(self, user_input: str, session_config: dict):
+        return self.chain.invoke({"input": user_input}, session_config)
+
+    def stream(self, user_input: str, session_config: dict):
+        return self.chain.stream({"input": user_input}, session_config)
 
 
-if __name__ == '__main__':
-    # session id 配置
-    session_config = {
-        "configurable": {
-            "session_id": "user_001",
-        }
-    }
-
-    res = RagService().chain.invoke({"input": "针织毛衣如何保养？"}, session_config)
+if __name__ == "__main__":
+    service = RagService()
+    res = service.invoke("我身高170cm体重65kg，想要通勤风，预算300元，怎么选？", config.session_config)
     print(res)
-
